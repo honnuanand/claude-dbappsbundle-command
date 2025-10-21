@@ -14,7 +14,7 @@ Create a project configured as a Databricks Asset Bundle with the following stru
 - `resources/` - Databricks resource configurations
   - `app.yml` - Simplified Databricks app resource definition
 - `build.py` - Enhanced build script that creates app.yaml and prepares deployment
-- `deploy.sh` - Fully automated deployment script
+- `deploy.py` - Fully automated deployment script (Python for cross-platform compatibility)
 - `requirements.txt` - Python dependencies for the bundle
 
 ## Frontend Requirements
@@ -226,93 +226,251 @@ if __name__ == "__main__":
     main()
 ```
 
-## Automated Deployment Script (deploy.sh)
-Create a FULLY AUTOMATED deployment script:
-```bash
-#!/bin/bash
-set -e
+## Automated Deployment Script (deploy.py)
+Create a FULLY AUTOMATED deployment script in Python for cross-platform compatibility:
+```python
+#!/usr/bin/env python3
+"""
+Automated Databricks Asset Bundle Deployment Script
+Handles complete deployment pipeline from build to app deployment
+"""
 
-# Configuration
-APP_NAME="APP_NAME_PLACEHOLDER"
-TARGET="${1:-dev}"
-PROFILE="${DATABRICKS_CONFIG_PROFILE:-DEFAULT}"
+import os
+import sys
+import json
+import subprocess
+import argparse
+from pathlib import Path
+from typing import Tuple, Optional
 
-echo "======================================================================"
-echo "Deploying $APP_NAME to Databricks ($TARGET environment)"
-echo "======================================================================"
+class DatabricksDeployer:
+    def __init__(self, app_name: str, target: str = "dev", profile: str = None):
+        self.app_name = app_name
+        self.target = target
+        self.profile = profile or os.getenv("DATABRICKS_CONFIG_PROFILE", "DEFAULT")
+        self.workspace_path = None
+        self.app_path = None
+        self.user_email = None
 
-# Step 1: Build the application
-echo ""
-echo "Step 1: Building application..."
-echo "----------------------------------------------------------------------"
-python3 build.py
+    def run_command(self, command: list, check: bool = True) -> Tuple[int, str, str]:
+        """Run a command and return exit code, stdout, stderr"""
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                check=check
+            )
+            return result.returncode, result.stdout, result.stderr
+        except subprocess.CalledProcessError as e:
+            return e.returncode, e.stdout, e.stderr
 
-# Step 2: Validate bundle configuration
-echo ""
-echo "Step 2: Validating bundle configuration..."
-echo "----------------------------------------------------------------------"
-databricks bundle validate -t $TARGET --profile $PROFILE
+    def print_section(self, title: str):
+        """Print a formatted section header"""
+        print()
+        print("=" * 70)
+        print(f" {title}")
+        print("=" * 70)
 
-# Step 3: Deploy the bundle
-echo ""
-echo "Step 3: Deploying bundle to Databricks..."
-echo "----------------------------------------------------------------------"
-databricks bundle deploy -t $TARGET --profile $PROFILE
+    def step1_build_application(self):
+        """Step 1: Build the application"""
+        self.print_section("Step 1: Building application")
+        exit_code, stdout, stderr = self.run_command(["python3", "build.py"])
+        if exit_code != 0:
+            print(f"❌ Build failed: {stderr}")
+            sys.exit(1)
+        print("✅ Application built successfully")
 
-# Step 4: Get workspace path
-echo ""
-echo "Step 4: Determining workspace paths..."
-echo "----------------------------------------------------------------------"
-USER_EMAIL=$(databricks current-user me --profile $PROFILE --output json | jq -r '.userName')
-WORKSPACE_PATH="/Workspace/Users/$USER_EMAIL/.bundle/$APP_NAME/$TARGET"
-APP_PATH="$WORKSPACE_PATH/app"
+    def step2_validate_bundle(self):
+        """Step 2: Validate bundle configuration"""
+        self.print_section("Step 2: Validating bundle configuration")
+        cmd = ["databricks", "bundle", "validate", "-t", self.target]
+        if self.profile:
+            cmd.extend(["--profile", self.profile])
 
-echo "User: $USER_EMAIL"
-echo "Workspace path: $WORKSPACE_PATH"
-echo "App path: $APP_PATH"
+        exit_code, stdout, stderr = self.run_command(cmd)
+        if exit_code != 0:
+            print(f"❌ Validation failed: {stderr}")
+            sys.exit(1)
+        print(stdout)
+        print("✅ Bundle validation successful")
 
-# Step 5: Upload built app to workspace
-echo ""
-echo "Step 5: Uploading built app to workspace..."
-echo "----------------------------------------------------------------------"
-databricks workspace import-dir build/app $APP_PATH --profile $PROFILE --overwrite
+    def step3_deploy_bundle(self):
+        """Step 3: Deploy the bundle"""
+        self.print_section("Step 3: Deploying bundle to Databricks")
+        cmd = ["databricks", "bundle", "deploy", "-t", self.target, "--force"]
+        if self.profile:
+            cmd.extend(["--profile", self.profile])
 
-# Step 6: Deploy the app
-echo ""
-echo "Step 6: Deploying app to Databricks Apps..."
-echo "----------------------------------------------------------------------"
-databricks apps deploy $APP_NAME --source-code-path $APP_PATH --profile $PROFILE
+        exit_code, stdout, stderr = self.run_command(cmd)
+        if exit_code != 0:
+            print(f"❌ Bundle deployment failed: {stderr}")
+            sys.exit(1)
+        print("✅ Bundle deployed successfully")
 
-# Step 7: Get and display app URL
-echo ""
-echo "Step 7: Getting app information..."
-echo "----------------------------------------------------------------------"
-APP_URL=$(databricks apps get $APP_NAME --profile $PROFILE --output json | jq -r '.url')
-APP_STATUS=$(databricks apps get $APP_NAME --profile $PROFILE --output json | jq -r '.active_deployment.status.state')
+    def step4_get_workspace_paths(self):
+        """Step 4: Get workspace paths"""
+        self.print_section("Step 4: Determining workspace paths")
 
-echo ""
-echo "======================================================================"
-echo "✅ Deployment Complete!"
-echo "======================================================================"
-echo "App Name: $APP_NAME"
-echo "Environment: $TARGET"
-echo "Status: $APP_STATUS"
-echo "URL: $APP_URL"
-echo ""
-echo "SSO Status:"
-databricks apps get $APP_NAME --profile $PROFILE --output json | jq '.effective_user_api_scopes'
-echo "======================================================================"
-```
+        # Get current user email
+        cmd = ["databricks", "current-user", "me", "--output", "json"]
+        if self.profile:
+            cmd.extend(["--profile", self.profile])
 
-Make the deploy script executable:
-```bash
-chmod +x deploy.sh
+        exit_code, stdout, stderr = self.run_command(cmd)
+        if exit_code != 0:
+            print(f"❌ Failed to get user info: {stderr}")
+            sys.exit(1)
+
+        user_info = json.loads(stdout)
+        self.user_email = user_info.get("userName", user_info.get("user_name"))
+
+        # Set workspace paths
+        self.workspace_path = f"/Workspace/Users/{self.user_email}/.bundle/{self.app_name}/{self.target}"
+        self.app_path = f"{self.workspace_path}/app"
+
+        print(f"User: {self.user_email}")
+        print(f"Workspace path: {self.workspace_path}")
+        print(f"App path: {self.app_path}")
+        print("✅ Workspace paths determined")
+
+    def step5_upload_app(self):
+        """Step 5: Upload built app to workspace"""
+        self.print_section("Step 5: Uploading built app to workspace")
+
+        cmd = [
+            "databricks", "workspace", "import-dir",
+            "build/app", self.app_path,
+            "--overwrite"
+        ]
+        if self.profile:
+            cmd.extend(["--profile", self.profile])
+
+        exit_code, stdout, stderr = self.run_command(cmd)
+        if exit_code != 0:
+            print(f"❌ Upload failed: {stderr}")
+            sys.exit(1)
+        print(stdout)
+        print("✅ App uploaded to workspace")
+
+    def step6_deploy_app(self):
+        """Step 6: Deploy the app"""
+        self.print_section("Step 6: Deploying app to Databricks Apps")
+
+        cmd = [
+            "databricks", "apps", "deploy", self.app_name,
+            "--source-code-path", self.app_path
+        ]
+        if self.profile:
+            cmd.extend(["--profile", self.profile])
+
+        exit_code, stdout, stderr = self.run_command(cmd)
+        if exit_code != 0:
+            print(f"❌ App deployment failed: {stderr}")
+            sys.exit(1)
+
+        # Parse and display deployment info
+        try:
+            deployment_info = json.loads(stdout)
+            print(f"✅ Deployment ID: {deployment_info.get('deployment_id')}")
+            print(f"✅ Status: {deployment_info.get('status', {}).get('state')}")
+        except:
+            print(stdout)
+        print("✅ App deployed successfully")
+
+    def step7_get_app_info(self):
+        """Step 7: Get and display app information"""
+        self.print_section("Step 7: Getting app information")
+
+        cmd = ["databricks", "apps", "get", self.app_name, "--output", "json"]
+        if self.profile:
+            cmd.extend(["--profile", self.profile])
+
+        exit_code, stdout, stderr = self.run_command(cmd)
+        if exit_code != 0:
+            print(f"❌ Failed to get app info: {stderr}")
+            sys.exit(1)
+
+        app_info = json.loads(stdout)
+        app_url = app_info.get("url")
+        sso_scopes = app_info.get("effective_user_api_scopes", [])
+
+        self.print_section("✅ Deployment Complete!")
+        print(f"App Name: {self.app_name}")
+        print(f"Environment: {self.target}")
+        print(f"URL: {app_url}")
+        print(f"")
+        print(f"SSO Status:")
+        if sso_scopes:
+            for scope in sso_scopes:
+                print(f"  ✅ {scope}")
+        else:
+            print("  ⚠️  No SSO scopes configured")
+        print("=" * 70)
+
+        return app_url
+
+    def deploy(self):
+        """Run the complete deployment pipeline"""
+        print(f"Deploying {self.app_name} to Databricks ({self.target} environment)")
+
+        try:
+            # Run all deployment steps
+            self.step1_build_application()
+            self.step2_validate_bundle()
+            self.step3_deploy_bundle()
+            self.step4_get_workspace_paths()
+            self.step5_upload_app()
+            self.step6_deploy_app()
+            app_url = self.step7_get_app_info()
+
+            print(f"\n🚀 App is live at: {app_url}")
+
+        except KeyboardInterrupt:
+            print("\n\n⚠️  Deployment interrupted by user")
+            sys.exit(1)
+        except Exception as e:
+            print(f"\n❌ Deployment failed: {e}")
+            sys.exit(1)
+
+def main():
+    parser = argparse.ArgumentParser(description="Deploy Databricks Asset Bundle")
+    parser.add_argument(
+        "target",
+        nargs="?",
+        default="dev",
+        choices=["dev", "staging", "prod"],
+        help="Deployment target (default: dev)"
+    )
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="Databricks CLI profile to use"
+    )
+    parser.add_argument(
+        "--app-name",
+        default="APP_NAME_PLACEHOLDER",
+        help="Application name"
+    )
+
+    args = parser.parse_args()
+
+    deployer = DatabricksDeployer(
+        app_name=args.app_name,
+        target=args.target,
+        profile=args.profile
+    )
+
+    deployer.deploy()
+
+if __name__ == "__main__":
+    main()
 ```
 
 ## Development Setup
 Include instructions for:
 - Local development (frontend on port 5173, backend on port 8000)
-- **ONE-COMMAND DEPLOYMENT**: `./deploy.sh dev` (or staging/prod)
+- **ONE-COMMAND DEPLOYMENT**: `python deploy.py dev` (or staging/prod)
 - No manual steps required!
 
 ## Claude Code Instructions
@@ -328,17 +486,17 @@ This project includes FULLY AUTOMATED deployment scripts.
 
 Deploy to development:
 ```bash
-./deploy.sh dev
+python deploy.py dev
 ```
 
 Deploy to staging:
 ```bash
-./deploy.sh staging
+python deploy.py staging
 ```
 
 Deploy to production:
 ```bash
-./deploy.sh prod
+python deploy.py prod
 ```
 
 ### What the Scripts Do
@@ -368,7 +526,7 @@ Everything is automated in the deployment script.
 
 ## README
 Create a comprehensive README.md with:
-- **Quick Deploy**: One command deployment: `./deploy.sh dev`
+- **Quick Deploy**: One command deployment: `python deploy.py dev`
 - Clear indication that deployment is FULLY AUTOMATED
 - No manual configuration steps needed
 - SSO setup instructions
@@ -378,13 +536,13 @@ Create a comprehensive README.md with:
 1. **databricks.yml**: MUST use direct workspace URL (no variable interpolation)
 2. **app.yml**: MUST use simple app name (no underscores from user suffix)
 3. **build.py**: MUST create app.yaml in the build directory
-4. **deploy.sh**: MUST be executable and handle all deployment steps
+4. **deploy.py**: MUST handle all deployment steps in Python for cross-platform compatibility
 
 ## Key Improvements from Original
 1. ✅ Fixed workspace host configuration (no variable interpolation)
 2. ✅ Simplified app.yml (removed unsupported fields)
 3. ✅ Enhanced build.py to create app.yaml
-4. ✅ Added fully automated deploy.sh script
+4. ✅ Added fully automated deploy.py script (Python for cross-platform)
 5. ✅ Proper app name without user suffix
 6. ✅ Complete workspace upload and app deployment
 7. ✅ One-command deployment process
